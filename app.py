@@ -1,89 +1,71 @@
+"""Streamlit chat UI for the GenAI MCP agent."""
+import asyncio
+import json
+import os
+
 import streamlit as st
 
-# Page config
-st.set_page_config(page_title="GenAI MCP Agent", layout="wide")
+st.set_page_config(page_title="GenAI MCP Agent", page_icon="🌍", layout="wide")
 
-st.title("🌍 GenAI MCP Agent Assignment")
+# On Streamlit Cloud the key lives in st.secrets; locally it can be an env var.
+for key in ("LLM_API_KEY", "LLM_BASE_URL", "LLM_MODEL"):
+    if key not in os.environ:
+        try:
+            if key in st.secrets:
+                os.environ[key] = st.secrets[key]
+        except FileNotFoundError:
+            pass
 
-# Sidebar selector
-option = st.sidebar.selectbox(
-    "Select Application",
-    ["Trip Planner Agent", "Currency & Stock Market Agent"]
+from agent.client import ask, default_model  # noqa: E402
+
+EXAMPLES = {
+    "✈️ Trip planner": "Plan a 3-day trip to Tokyo next week. Include the weather forecast and a budget in INR.",
+    "💱 Currency & markets": "What currency does Japan use, how much is 10,000 INR in it, and how is the Nikkei 225 doing?",
+    "🌦 Compare cities": "Compare the weather in Goa and Manali for the next 5 days. Which is better for a beach trip?",
+}
+
+st.title("🌍 GenAI MCP Agent")
+st.caption(
+    f"An LLM ({default_model()}) that calls live tools through the Model Context Protocol: "
+    "weather, currency conversion, country facts and stock quotes."
 )
 
-# =====================================================
-# 1️⃣ TRIP PLANNER AGENT
-# =====================================================
-if option == "Trip Planner Agent":
+with st.sidebar:
+    st.header("Try an example")
+    for label, prompt in EXAMPLES.items():
+        if st.button(label, use_container_width=True):
+            st.session_state.pending = prompt
+    if st.button("Clear chat", use_container_width=True):
+        st.session_state.messages = []
+    st.divider()
+    st.markdown("**MCP tools**\n- `get_weather`\n- `convert_currency`\n- `get_country_info`\n- `get_stock_quote`")
 
-    st.header("✈️ AI Trip Planner")
+if not os.getenv("LLM_API_KEY"):
+    st.error("Set LLM_API_KEY (a free Groq key works) as an environment variable or in Streamlit secrets.")
+    st.stop()
 
-    prompt = st.text_input(
-        "Enter your trip request (Example: Plan a 3-day trip to Tokyo in May)"
-    )
+st.session_state.setdefault("messages", [])
+for m in st.session_state.messages:
+    with st.chat_message(m["role"]):
+        st.markdown(m["content"])
 
-    if st.button("Generate Trip Plan"):
-
-        st.subheader("📍 City Cultural & Historical Significance")
-        st.write(
-            "Tokyo is the capital of Japan and represents a unique blend of "
-            "ancient traditions and modern innovation. From historic temples "
-            "like Senso-ji to futuristic districts like Shibuya, the city "
-            "reflects Japan’s rich cultural heritage and technological advancement."
-        )
-
-        st.subheader("🌤 Current Weather & Forecast")
-        st.write("Current Temperature: 22°C")
-        st.write("Condition: Clear Sky")
-        st.write("Forecast During Trip: Pleasant and mild weather expected.")
-
-        st.subheader("📅 Travel Dates")
-        st.write("Suggested Dates: 10 May – 12 May")
-
-        st.subheader("✈️ Flight Options")
-        st.write("• ANA Airlines – ₹45,000 – 7 hours")
-        st.write("• Japan Airlines – ₹48,000 – 6.5 hours")
-
-        st.subheader("🏨 Hotel Options")
-        st.write("• Hotel Sakura – ₹6,000/night – ⭐⭐⭐⭐")
-        st.write("• Tokyo Grand Inn – ₹4,500/night – ⭐⭐⭐")
-
-        st.subheader("🗓 3-Day Trip Plan")
-        st.write("Day 1: Visit Senso-ji Temple and explore Asakusa district.")
-        st.write("Day 2: Explore Shibuya Crossing and Akihabara shopping street.")
-        st.write("Day 3: Relax at Ueno Park and visit Tokyo National Museum.")
-
-
-# =====================================================
-# 2️⃣ CURRENCY & STOCK MARKET AGENT
-# =====================================================
-elif option == "Currency & Stock Market Agent":
-
-    st.header("💱 Currency & Stock Market Agent")
-
-    country = st.text_input(
-        "Enter Country Name (Example: Japan / India / USA)"
-    )
-
-    if st.button("Get Details"):
-
-        st.subheader("💰 Official Currency")
-        st.write("Japanese Yen (JPY)")
-
-        st.subheader("💱 Exchange Rates (1 JPY)")
-        st.write("USD: 0.0067")
-        st.write("INR: 0.56")
-        st.write("GBP: 0.0053")
-        st.write("EUR: 0.0061")
-
-        st.subheader("📈 Major Stock Exchange")
-        st.write("Tokyo Stock Exchange (TSE)")
-
-        st.subheader("📊 Major Stock Index")
-        st.write("Nikkei 225: 38,200")
-
-        st.subheader("📍 Stock Exchange Headquarters Location")
-        st.map({
-            "lat": [35.6828],
-            "lon": [139.759]
-        })
+prompt = st.chat_input("Ask about a trip, a currency or a stock...") or st.session_state.pop("pending", None)
+if prompt:
+    history = list(st.session_state.messages[-6:])
+    st.session_state.messages.append({"role": "user", "content": prompt})
+    with st.chat_message("user"):
+        st.markdown(prompt)
+    with st.chat_message("assistant"):
+        with st.status("Thinking and calling tools...", expanded=False) as status:
+            try:
+                result = asyncio.run(ask(prompt, history))
+            except Exception as e:
+                status.update(label="Failed", state="error")
+                st.error(f"Agent error: {e}")
+                st.stop()
+            for s in result.steps:
+                st.markdown(f"**{s.tool}** `{json.dumps(s.args)}`")
+                st.code(s.result[:1500], language="json")
+            status.update(label=f"Used {len(result.steps)} tool call(s)", state="complete")
+        st.markdown(result.answer)
+    st.session_state.messages.append({"role": "assistant", "content": result.answer})
